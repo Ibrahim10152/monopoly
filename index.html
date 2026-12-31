@@ -2467,12 +2467,25 @@ function createCenterLogoTexture() {
   // ===== ОНЛАЙН: хост раздаёт действия всем, у всех одинаковый генератор случайных чисел =====
   let rng = Math.random;
   (() => {
+    // СЮДА вставьте ссылку из Metered (между кавычками):
+    // https://ВАШЕ-ИМЯ.metered.live/api/v1/turn/credentials?apiKey=ВАШ_КЛЮЧ
+    const TURN_URL = '';
+    const AUTH = { username: 'eab828a43788208906db5599', credential: 'ghud0/f5Y6yeG94W' };
+    let peerOptions = { config: { iceServers: [
+      { urls: 'stun:stun.relay.metered.ca:80' },
+      ...['turn:global.relay.metered.ca:80', 'turn:global.relay.metered.ca:80?transport=tcp',
+          'turn:global.relay.metered.ca:443', 'turns:global.relay.metered.ca:443?transport=tcp'].map(urls => ({ urls, ...AUTH }))
+    ] } };
+    const loadTurn = () => !TURN_URL ? Promise.resolve() : Promise.race([
+      fetch(TURN_URL).then(r => r.json()).then(list => { if (Array.isArray(list) && list.length) peerOptions = { config: { iceServers: list } }; }),
+      new Promise(ok => setTimeout(ok, 6000))
+    ]).catch(e => console.warn('TURN', e));
     const PREFIX = 'mnpclub-', orig = {}, queue = [], conns = [];
     let peer, hostConn, isHost = false, uid = 'host', seat = null, online = false, started = false, waiting = false, quiet = false, done = 0;
     const $ = id => document.getElementById(id);
     const clean = n => String(n || 'Игрок').replace(/[<>"'&`\\]/g, '').slice(0, 14);
     const wrap = (name, fn) => { orig[name] = window[name]; window[name] = fn; };
-    const seeded = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a);
+    const seeded = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; rngState = a; let t = Math.imul(a ^ a >>> 15, 1 | a);
       t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
     const cur = () => getCurrentPlayer();
     const mine = () => !online || (cur() && gameState.turnPhase !== 'ORDER' && cur().type !== 'bot' && cur().id === seat);
@@ -2485,6 +2498,8 @@ function createCenterLogoTexture() {
       if (waiting) return;
       waiting = true;
       setTimeout(() => waiting = false, 2500);
+      const before = done;
+      if (!isHost) setTimeout(() => { if (done === before && name !== 'orderRoll' && hostConn?.open) hostConn.send({ t: 'sync' }); }, 5000);
       if (isHost) publish({ t: 'act', name, args, seat: 0, n: done });
       else hostConn.send({ t: 'act', name, args, n: done });
     }
@@ -2521,7 +2536,13 @@ function createCenterLogoTexture() {
       if (!started || !a) return;
       const counted = !['drop', 'placeAuctionBid', 'orderRoll'].includes(a.name);
       if (!ready[a.name] || (counted && a.n !== done)) { queue.shift(); if (a.seat === seat) waiting = false; return; }
-      if (!ready[a.name]()) return;
+      if (!ready[a.name]()) {
+        if (!document.hidden && Date.now() - (a.since ||= Date.now()) > 8000) {
+          queue.shift(); waiting = false;
+          if (!isHost && hostConn?.open) hostConn.send({ t: 'sync' });
+        }
+        return;
+      }
       queue.shift();
       if (a.seat === seat) waiting = false;
       if (!allowed(a)) return;
@@ -2694,6 +2715,7 @@ function createCenterLogoTexture() {
       box.innerHTML = '';
       const add = (text, fn) => { const b = document.createElement('button'); b.textContent = text; b.onclick = () => { fn(); box.classList.add('hidden'); }; box.appendChild(b); };
       if (started) {
+        add('🔄 Разморозить игру (всем)', unstick);
         add('⏭ Сделать ход за текущего игрока', () => send('force'));
         gameState.players.filter(p => p.id !== seat && !p.bankrupt).forEach(p => {
           add('🚫 Убрать из игры: ' + p.name, () => expel(p.id, true));
@@ -2708,7 +2730,7 @@ function createCenterLogoTexture() {
       seat = gameState.lobbyPlayers.findIndex(p => p.uid === uid);
       if (seat < 0) return showToast('Хост убрал вас из комнаты', 'error');
       conns.forEach(c => c.seat = gameState.lobbyPlayers.findIndex(p => p.uid === c.peer));
-      started = true; rng = seeded(seed);
+      started = true; rngState = seed; rng = seeded(seed);
       orig.startGame();
       startOrder();
     }
@@ -2723,7 +2745,7 @@ function createCenterLogoTexture() {
       const code = $('join-code-input').value.trim().toUpperCase();
       if (code.length >= 4) location.search = '?party=' + encodeURIComponent(code);
     };
-    window.regenerateRoomCode = () => { location.href = location.href.split('?')[0]; };
+    window.regenerateRoomCode = () => { sessionStorage.removeItem('room'); location.href = location.href.split('?')[0]; };
 
     // ---------- ник, фигурка, очередь по кубикам ----------
     const prefs = () => ({ name: clean(sessionStorage.getItem('nick') || (isHost ? 'Хост' : 'Друг')), fig: +(sessionStorage.getItem('fig') ?? -1) });
@@ -2736,10 +2758,13 @@ function createCenterLogoTexture() {
       renderLobbyPlayers();
     }
     window.setProfile = () => { if (!online || started) return; if (isHost) setMe(uid, prefs()); else if (hostConn?.open) hostConn.send({ t: 'me', ...prefs() }); };
-    let scores = [], dice = [], need = [], round = 1;
+    let scores = [], dice = [], need = [], round = 1, at = [];
+    const ROLL_MS = 1400;
+    const rolling = i => Date.now() - (at[i] || 0) < ROLL_MS;
+    setInterval(() => document.querySelectorAll('.od.spin').forEach(d => d.dataset.v = 1 + Math.floor(Math.random() * 6)), 110);
     function rollOne(id) {
       const a = Math.floor(rng() * 6) + 1, b = Math.floor(rng() * 6) + 1;
-      dice[id] = [a, b]; scores[id].push(a + b); need = need.filter(x => x !== id);
+      at[id] = Date.now(); dice[id] = [a, b]; scores[id].push(a + b); need = need.filter(x => x !== id);
     }
     const cmp = (a, b) => { for (let i = 0; i < 20; i++) { const d = (scores[b][i] || 0) - (scores[a][i] || 0); if (d) return d; } return 0; };
     function finishRound() {
@@ -2756,11 +2781,11 @@ function createCenterLogoTexture() {
       gameState.order = order; gameState.currentPlayerIndex = order[0]; gameState.turnPhase = 'ROLL';
       addLog('🎲 Очередь: ' + order.map((i, k) => `#${k + 1} ${gameState.players[i].name}`).join(', '));
       updateHUD(); drawOrder();
-      setTimeout(() => $('order-box').classList.add('hidden'), 3500);
-      if (cur().type === 'bot') setTimeout(runBotTurn, 3800);
+      setTimeout(() => $('order-box').classList.add('hidden'), 5000);
+      if (cur().type === 'bot') setTimeout(runBotTurn, 5300);
     }
     function startOrder() {
-      gameState.order = null; gameState.turnPhase = 'ORDER'; round = 1; dice = [];
+      gameState.order = null; gameState.turnPhase = 'ORDER'; round = 1; dice = []; at = [];
       scores = gameState.players.map(() => []); need = gameState.players.map(p => p.id);
       need.filter(i => gameState.players[i].type === 'bot').forEach(rollOne);
       updateHUD(); finishRound();
@@ -2768,19 +2793,127 @@ function createCenterLogoTexture() {
     function drawOrder() {
       let box = $('order-box');
       if (!box) { box = document.createElement('div'); box.id = 'order-box'; document.body.appendChild(box); }
-      const ids = gameState.order || gameState.players.filter(p => !p.bankrupt).map(p => p.id);
-      box.className = '';
-      box.innerHTML = `<div><h3>${gameState.order ? '🏁 Очередь ходов' : '🎲 Кто первый?'}</h3>` + ids.map((i, k) =>
-        `<p><b>${gameState.order ? '#' + (k + 1) : ''} ${gameState.players[i].name}</b><span>${dice[i] ? dice[i].join(' + ') + ' = ' + (dice[i][0] + dice[i][1]) : '…'}${need.includes(i) && round > 1 ? ' 🔁' : ''}</span></p>`).join('') +
-        (!gameState.order && need.includes(seat) ? '<button id="order-roll">🎲 Бросить кубики</button>' : '') + '</div>';
+      const busy = gameState.players.some(p => rolling(p.id));
+      const final = gameState.order && !busy;
+      const ids = final ? gameState.order : gameState.players.filter(p => !p.bankrupt).map(p => p.id);
+      const die = i => [0, 1].map(k => rolling(i)
+        ? `<i class="od spin" data-v="${k + 2}" style="animation-delay:-${Date.now() - at[i]}ms"></i>`
+        : `<i class="od${dice[i] ? '' : ' idle'}" data-v="${dice[i] ? dice[i][k] : 1}"></i>`).join('');
+      box.innerHTML = `<div><h3>${final ? '🏁 Очередь ходов' : '🎲 Кто первый?'}</h3>` + ids.map((i, k) =>
+        `<p><b>${final ? '#' + (k + 1) : ''} ${gameState.players[i].name}</b><span>${die(i)}<em>${dice[i] && !rolling(i) ? dice[i][0] + dice[i][1] : ''}${need.includes(i) && round > 1 && !rolling(i) ? ' 🔁' : ''}</em></span></p>`).join('') +
+        (!gameState.order && need.includes(seat) && !rolling(seat) ? '<button id="order-roll">🎲 Бросить кубики</button>' : '') + '</div>';
+      clearTimeout(drawOrder.timer);
+      const left = at.filter((t, i) => rolling(i)).map(t => ROLL_MS - (Date.now() - t));
+      if (left.length) drawOrder.timer = setTimeout(drawOrder, Math.min(...left) + 20);
       const b = $('order-roll'); if (b) b.onclick = () => send('orderRoll', seat);
     }
     window.nextSeat = i => { const o = gameState.order; return o ? o[(o.indexOf(i) + 1) % o.length] : (i + 1) % gameState.players.length; };
 
+    // ---------- восстановление: переподключение и синхронизация ----------
+    const LOCAL = /camera|sound|gfx|graphic|quality|mapview|room|lobby/i;
+    let skipFinish = false, rngState = 0;
+    function snapshot(unstick) {
+      const state = {};
+      Object.entries(gameState).forEach(([k, v]) => {
+        if (LOCAL.test(k)) return;
+        let bad = false;
+        const j = JSON.stringify(v, (key, val) => (typeof val === 'function' || val?.isObject3D ? (bad = true, undefined) : val));
+        if (!bad && j !== undefined) state[k] = JSON.parse(j);
+      });
+      return { t: 'state', state, done, rngState, unstick, scores, dice, need, round };
+    }
+    function restore(m) {
+      skipFinish = true; closeActionReceipt(); setTimeout(() => skipFinish = false, 300);
+      Object.assign(gameState, m.state);
+      done = m.done; queue.length = 0; waiting = false; rng = seeded(m.rngState);
+      scores = m.scores; dice = m.dice; need = m.need; round = m.round;
+      ['purchase-modal', 'card-modal', 'jail-modal', 'auction-modal'].forEach(closeModal);
+      gameState.players.forEach((p, i) => {
+        const mesh = playerMeshes[i], at = tileWorldCoords[p.position];
+        if (!mesh) return;
+        mesh.visible = !p.bankrupt;
+        if (at) { mesh.position.x = at.x + (i % 3 - 1) * 0.2; mesh.position.z = at.z + (i > 2 ? 0.2 : -0.2); }
+      });
+      BOARD_TILES.forEach(t => update3DHousesForTile(t.id));
+      if (gameState.turnPhase === 'ORDER') drawOrder(); else $('order-box')?.classList.add('hidden');
+      updateHUD();
+      if (m.unstick && cur().type === 'bot') setTimeout(endTurn, 900);
+    }
+    function unstick() {
+      if (gameState.turnPhase === 'ORDER') return send('force');
+      gameState.auction = null; gameState.turnPhase = 'END_TURN';
+      const m = snapshot(true);
+      all(m); restore(m);
+      showToast('Игра разморожена', 'success');
+    }
+    wrap('finishStepPhase', (...a) => { if (!skipFinish) orig.finishStepPhase(...a); });
+    // хост: отправить состояние игроку, когда игра в спокойной фазе
+    function sendState(c, tries = 0) {
+      if (!c.open) return;
+      if ((gameState.turnPhase === 'MOVING' || queue.length) && tries < 20) return setTimeout(() => sendState(c, tries + 1), 500);
+      c.send(snapshot(false));
+    }
+    function lost(c) {
+      if (!conns.includes(c)) return;
+      if (!started) return removeGuest(c);
+      c.dropTimer = setTimeout(() => removeGuest(c), 30000);
+    }
+    function rejoin(c) {
+      const i = conns.findIndex(o => o.peer === c.peer);
+      if (i < 0) return c.send({ t: 'full' });
+      clearTimeout(conns[i].dropTimer); c.seat = conns[i].seat; conns[i] = c; sendState(c);
+    }
+    function joinRoom(party, name) {
+      let tries = 0, joined = false;
+      const again = () => {
+        if (++tries > 15) return showToast('Не получается подключиться. Пусть хост откроет игру, затем обновите страницу', 'error');
+        setTimeout(connect, 2000);
+      };
+      const connect = () => {
+        if (hostConn?.open) return;
+        if (peer.disconnected) peer.reconnect();
+        const c = hostConn = peer.connect(PREFIX + party, { reliable: true });
+        const timeout = setTimeout(() => { if (!c.open && hostConn === c) { c.close(); again(); } }, 8000);
+        c.on('open', () => {
+          clearTimeout(timeout); tries = 0;
+          c.send({ t: 'hello', name: prefs().name }); c.send({ t: 'me', ...prefs() });
+          showToast(joined ? 'Связь восстановлена' : 'Вы в комнате! Ждите старта', 'success');
+          joined = true;
+        });
+        c.on('data', m => {
+          if (m.t === 'kick') { started = false; alert('Хост удалил вас из игры.'); location.href = location.href.split('?')[0]; }
+          else if (m.t === 'lobby') applyLobby(m);
+          else if (m.t === 'start') begin(m.seed);
+          else if (m.t === 'act') queue.push(m);
+          else if (m.t === 'state') restore(m);
+          else if (m.t === 'offer') offer(m.d);
+          else if (m.t === 'full') showToast('Комната заполнена или игра уже идёт', 'error');
+        });
+        c.on('close', () => { showToast('Связь потеряна, переподключаемся…', 'info'); again(); });
+      };
+      peer = new Peer(peerOptions);
+      peer.on('open', id => { if (!joined) { uid = id; connect(); } });
+      peer.on('disconnected', () => setTimeout(() => !peer.destroyed && peer.reconnect(), 1000));
+      peer.on('error', e => { if (e.type === 'peer-unavailable') { showToast('Ищем комнату…', 'info'); again(); } });
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && joined) hostConn?.open ? hostConn.send({ t: 'sync' }) : connect(); });
+    }
+    function openRoom() {
+      peer = new Peer(PREFIX + gameState.roomCode, peerOptions);
+      peer.on('connection', onGuest);
+      const revive = () => { if (!peer.destroyed && peer.disconnected) peer.reconnect(); };
+      peer.on('disconnected', () => setTimeout(revive, 1000));
+      peer.on('error', e => {
+        if (e.type === 'unavailable-id') setTimeout(() => { peer.destroy(); openRoom(); }, 3000);
+        else if (e.type !== 'peer-unavailable') { showToast('Связь восстанавливается…', 'info'); setTimeout(revive, 2000); }
+      });
+      document.addEventListener('visibilitychange', () => !document.hidden && revive());
+    }
+
     // ---------- связь ----------
     function onGuest(c) {
       c.on('data', m => {
-        if (m.t === 'hello') {
+        if (m.t === 'hello' && started) rejoin(c);
+        else if (m.t === 'hello') {
           if (started || gameState.lobbyPlayers.length >= 6) return c.send({ t: 'full' });
           let fig = 0; while (gameState.lobbyPlayers.some(p => p.figurineIndex === fig)) fig++;
           conns.push(c);
@@ -2788,11 +2921,12 @@ function createCenterLogoTexture() {
           renderLobbyPlayers();
         } else if (conns.includes(c)) {
           if (m.t === 'me') setMe(c.peer, m);
+          if (m.t === 'sync') sendState(c);
           if (m.t === 'act' && !['drop', 'force'].includes(m.name)) publish({ t: 'act', name: m.name, args: m.args, seat: c.seat, n: m.n });
           if (m.t === 'offer' && m.d.from === c.seat) offer(m.d);
         }
       });
-      c.on('close', () => removeGuest(c));
+      c.on('close', () => lost(c));
     }
     function removeGuest(c) {
         const i = conns.indexOf(c); if (i < 0) return;
@@ -2809,38 +2943,22 @@ function createCenterLogoTexture() {
       if (isHost) { $('host-btn').classList.remove('hidden'); $('host-btn').onclick = hostPanel; }
       if (isHost) {
         const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-        gameState.roomCode = Array.from({ length: 6 }, () => abc[Math.random() * abc.length | 0]).join('');
-        $('room-code-display').textContent = gameState.roomCode; updateQRCode();
+        gameState.roomCode = sessionStorage.getItem('room') || Array.from({ length: 6 }, () => abc[Math.random() * abc.length | 0]).join('');
+        sessionStorage.setItem('room', gameState.roomCode); $('room-code-display').textContent = gameState.roomCode; updateQRCode();
       }
       const name = prefs().name;
       document.querySelectorAll('[onclick="addLobbyPlayer(\'human\')"]').forEach(b => b.style.display = 'none');
       if (isHost) {
         gameState.lobbyPlayers = [{ name, type: 'human', figurineIndex: 0, uid }];
         seat = 0; renderLobbyPlayers();
-        peer = new Peer(PREFIX + gameState.roomCode);
-        peer.on('connection', onGuest);
+        loadTurn().then(openRoom);
         ['click', 'change'].forEach(e => $('lobby-screen').addEventListener(e, () => setTimeout(push)));
       } else {
         document.querySelectorAll('[onclick="startGame()"], [onclick="addLobbyPlayer(\'bot\')"], .money-opt, .go-opt, [id^="rule-"]:is(input)')
           .forEach(el => { el.style.pointerEvents = 'none'; el.style.opacity = .4; });
         showToast('Подключаемся…', 'info');
-        peer = new Peer();
-        peer.on('open', id => {
-          uid = id;
-          hostConn = peer.connect(PREFIX + party.toUpperCase(), { reliable: true });
-          hostConn.on('open', () => { hostConn.send({ t: 'hello', name: prefs().name }); hostConn.send({ t: 'me', ...prefs() }); showToast('Вы в комнате! Ждите старта', 'success'); });
-          hostConn.on('data', m => {
-            if (m.t === 'kick') { started = false; alert('Хост удалил вас из игры.'); location.href = location.href.split('?')[0]; }
-            else if (m.t === 'lobby') applyLobby(m);
-            else if (m.t === 'start') begin(m.seed);
-            else if (m.t === 'act') queue.push(m);
-            else if (m.t === 'offer') offer(m.d);
-            else if (m.t === 'full') showToast('Комната заполнена или игра уже идёт', 'error');
-          });
-          hostConn.on('close', () => alert('Хост отключился. Игра окончена.'));
-        });
+        loadTurn().then(() => joinRoom(party.toUpperCase()));
       }
-      peer.on('error', e => showToast(e.type === 'peer-unavailable' ? 'Комната не найдена' : 'Ошибка связи: ' + e.type, 'error'));
     });
   })();
   </script>
@@ -2875,7 +2993,14 @@ function createCenterLogoTexture() {
   btn.textContent = en ? '🇷🇺 RU' : '🇬🇧 EN';
   btn.onclick = () => { localStorage.setItem('lang', en ? 'ru' : 'en'); location.reload(); };
   if (en) {
-    const map = new Map(`Меню=Menu
+    const map = new Map(`Разморозить игру (всем)=Unfreeze game (everyone)
+Игра разморожена=Game unfrozen
+Связь восстановлена=Reconnected
+Связь потеряна, переподключаемся…=Connection lost, reconnecting…
+Связь восстанавливается…=Restoring connection…
+Ищем комнату…=Looking for the room…
+Не получается подключиться. Пусть хост откроет игру, затем обновите страницу=Cannot connect. Ask the host to open the game, then refresh
+Меню=Menu
 Выйти из игры=Leave game
 Если вы хост, игра закончится для всех.=If you are the host, the game ends for everyone.
 Аукцион при отказе от улицы=Auction if a street is declined
@@ -3232,6 +3357,13 @@ body.menu-open #drawer{transform:none}
 #order-box>div{width:100%;max-width:340px;padding:18px;border-radius:24px;background:#12294a;border:2px solid #fbbf24;color:#fff}
 #order-box h3{font-size:20px;text-align:center;margin-bottom:8px}
 #order-box p{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid #fff2}
+#order-box span{display:flex;align-items:center;gap:8px}
+#order-box em{min-width:44px;font-style:normal;font-weight:900;font-size:20px;color:#fde68a}
+.od{display:block;position:relative;width:38px;height:38px;border-radius:10px;background:linear-gradient(145deg,#f43f5e,#9f1239);box-shadow:inset 0 1px 2px #fff8,0 4px 0 #4c0519}
+.od::after{content:"";position:absolute;left:16px;top:16px;width:6px;height:6px;border-radius:50%}
+.od.idle{opacity:.35}
+.od.spin{animation:tumble 1.4s cubic-bezier(.2,.7,.3,1)}
+@keyframes tumble{0%{transform:translateY(0) rotate(0)}20%{transform:translateY(-22px) rotate(200deg) scale(1.25)}45%{transform:translateY(0) rotate(420deg)}65%{transform:translateY(-10px) rotate(600deg)}85%,100%{transform:translateY(0) rotate(720deg)}}
 #order-box button{width:100%;margin-top:12px;padding:14px;border-radius:14px;background:#10b981;color:#022;font-weight:900}
 .rank{color:#fde68a;font-weight:900;margin-right:2px}
 </style>
