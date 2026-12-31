@@ -2846,6 +2846,7 @@ function createCenterLogoTexture() {
         showToast('Подключаемся…', 'info');
         peer = new Peer(PEER_OPTIONS);
         peer.on('open', id => {
+          sessionStorage.removeItem('mnp_peer_recovery_' + (party || 'unknown').toUpperCase());
           uid = id;
           let attempts = 0, retryTimer = null, connected = false, connecting = false;
           const maxAttempts = 5;
@@ -2918,13 +2919,34 @@ function createCenterLogoTexture() {
       }
       peer.on('error', e => {
         const type = e && e.type ? e.type : 'unknown';
+
         if (type === 'peer-unavailable') {
           showToast('Комната пока не найдена. Проверьте код и убедитесь, что хост не закрыл страницу.', 'error');
-        } else if (type === 'network' || type === 'socket-error' || type === 'socket-closed') {
-          showToast('Проблема с сервером соединения (' + type + '). Проверьте сеть или VPN.', 'error');
-        } else {
-          showToast('Ошибка связи: ' + type, 'error');
+          return;
         }
+
+        if (type === 'network' || type === 'socket-error' || type === 'socket-closed') {
+          showToast('Потеряна связь с сервером PeerJS (' + type + '). Пытаемся восстановить подключение…', 'error');
+
+          // PeerJS не всегда восстанавливает соединение после потери WebSocket.
+          // Для гостя перезапускаем страницу с ограниченным числом попыток,
+          // чтобы создать новый PeerJS-клиент и повторить вход в ту же комнату.
+          if (!isHost) {
+            const recoveryKey = 'mnp_peer_recovery_' + (party || 'unknown').toUpperCase();
+            const attempts = Number(sessionStorage.getItem(recoveryKey) || '0');
+
+            if (attempts < 3) {
+              sessionStorage.setItem(recoveryKey, String(attempts + 1));
+              setTimeout(() => location.reload(), 3500);
+            } else {
+              sessionStorage.removeItem(recoveryKey);
+              showToast('Не удалось восстановить связь. Проверьте доступ к PeerJS и попробуйте открыть ссылку ещё раз.', 'error');
+            }
+          }
+          return;
+        }
+
+        showToast('Ошибка связи: ' + type, 'error');
       });
     });
   })();
