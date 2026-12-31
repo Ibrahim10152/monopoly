@@ -2478,6 +2478,7 @@ function createCenterLogoTexture() {
       { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
     ], iceCandidatePoolSize: 10 } };
     let peer, hostConn, isHost = false, uid = 'host', seat = null, online = false, started = false, waiting = false, quiet = false, done = 0;
+    let retryPeerUnavailable = null;
     const $ = id => document.getElementById(id);
     const clean = n => String(n || 'Игрок').replace(/[<>"'&`\\]/g, '').slice(0, 14);
     const wrap = (name, fn) => { orig[name] = window[name]; window[name] = fn; };
@@ -2914,6 +2915,10 @@ function createCenterLogoTexture() {
               fail('Ошибка соединения: ' + (err.type || err.message || 'unknown'));
             });
           };
+          retryPeerUnavailable = () => {
+            connecting = false;
+            scheduleRetry('Хост пока не обнаружен на сервере. Повторяем поиск комнаты…');
+          };
           connectHost();
         });
       }
@@ -2921,7 +2926,12 @@ function createCenterLogoTexture() {
         const type = e && e.type ? e.type : 'unknown';
 
         if (type === 'peer-unavailable') {
-          showToast('Комната пока не найдена. Проверьте код и убедитесь, что хост не закрыл страницу.', 'error');
+          // Ошибка может быть временной: повторяем поиск хоста, а не завершаем вход сразу.
+          if (!isHost && retryPeerUnavailable) {
+            retryPeerUnavailable();
+          } else {
+            showToast('Комната пока не найдена. Проверьте код и убедитесь, что хост не закрыл страницу.', 'error');
+          }
           return;
         }
 
