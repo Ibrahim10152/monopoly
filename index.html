@@ -2474,11 +2474,9 @@ function createCenterLogoTexture() {
       { urls: 'stun:stun.cloudflare.com:3478' },
       { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
       { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
-      { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
-      { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
-    ], iceCandidatePoolSize: 10 } };
+      { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+    ] } };
     let peer, hostConn, isHost = false, uid = 'host', seat = null, online = false, started = false, waiting = false, quiet = false, done = 0;
-    let retryPeerUnavailable = null;
     const $ = id => document.getElementById(id);
     const clean = n => String(n || 'Игрок').replace(/[<>"'&`\\]/g, '').slice(0, 14);
     const wrap = (name, fn) => { orig[name] = window[name]; window[name] = fn; };
@@ -2847,55 +2845,28 @@ function createCenterLogoTexture() {
         showToast('Подключаемся…', 'info');
         peer = new Peer(PEER_OPTIONS);
         peer.on('open', id => {
-          sessionStorage.removeItem('mnp_peer_recovery_' + (party || 'unknown').toUpperCase());
           uid = id;
-          let attempts = 0, retryTimer = null, connected = false, connecting = false;
-          const maxAttempts = 5;
-          const scheduleRetry = reason => {
-            if (connected || peer.destroyed || retryTimer) return;
-            if (attempts >= maxAttempts) {
-              showToast('Не удалось войти. ' + (reason || 'Проверьте интернет и код комнаты.'), 'error');
-              return;
-            }
-            const delay = Math.min(2500 * attempts, 10000);
-            showToast('Связь не установлена. Повтор через ' + Math.round(delay / 1000) + ' сек.', 'info');
-            retryTimer = setTimeout(() => { retryTimer = null; connectHost(); }, delay);
-          };
+          let attempts = 0, retryTimer = null, connected = false;
           const connectHost = () => {
-            if (connected || connecting || peer.destroyed) return;
-            connecting = true;
+            if (connected || peer.destroyed) return;
             attempts++;
-            showToast('Подключение к комнате… (' + attempts + '/' + maxAttempts + ')', 'info');
-            let conn;
-            try {
-              conn = peer.connect(PREFIX + party.toUpperCase(), {
-                reliable: true, serialization: 'json'
-              });
-            } catch (err) {
-              connecting = false;
-              scheduleRetry('Ошибка создания соединения: ' + (err.message || err));
-              return;
-            }
-            hostConn = conn;
-            let opened = false, settled = false;
-            const fail = reason => {
-              if (opened || settled || connected) return;
-              settled = true;
-              connecting = false;
-              try { conn.close(); } catch (_) {}
-              scheduleRetry(reason);
+            showToast(attempts === 1 ? 'Ищем комнату…' : `Повторное подключение… (${attempts}/12)`, 'info');
+            hostConn = peer.connect(PREFIX + party.toUpperCase(), { reliable: true, serialization: 'json' });
+            let opened = false;
+            const retry = () => {
+              if (opened || connected || attempts >= 12) return;
+              try { hostConn && hostConn.close(); } catch (_) {}
+              clearTimeout(retryTimer);
+              retryTimer = setTimeout(connectHost, 1200);
             };
-            // Не обрываем медленное ICE-согласование: ждём до 25 секунд.
-            const timeout = setTimeout(() => fail('Сервер или сеть не ответили за 25 секунд.'), 25000);
-            conn.on('open', () => {
-              if (settled) return;
-              opened = true; connected = true; connecting = false;
-              clearTimeout(timeout); clearTimeout(retryTimer); retryTimer = null;
-              conn.send({ t: 'hello', name: prefs().name });
-              conn.send({ t: 'me', ...prefs() });
+            retryTimer = setTimeout(retry, 4500);
+            hostConn.on('open', () => {
+              opened = true; connected = true; clearTimeout(retryTimer);
+              hostConn.send({ t: 'hello', name: prefs().name });
+              hostConn.send({ t: 'me', ...prefs() });
               showToast('Вы в комнате! Ждите старта', 'success');
             });
-            conn.on('data', m => {
+            hostConn.on('data', m => {
               if (m.t === 'kick') { started = false; alert('Хост удалил вас из игры.'); location.href = location.href.split('?')[0]; }
               else if (m.t === 'lobby') applyLobby(m);
               else if (m.t === 'start') begin(m.seed);
@@ -2903,61 +2874,19 @@ function createCenterLogoTexture() {
               else if (m.t === 'offer') offer(m.d);
               else if (m.t === 'full') showToast('Комната заполнена или игра уже идёт', 'error');
             });
-            conn.on('close', () => {
-              clearTimeout(timeout);
-              if (opened) {
-                connected = false;
-                alert('Хост отключился. Игра окончена.');
-              } else fail('Соединение было закрыто до подключения.');
+            hostConn.on('close', () => {
+              if (connected) alert('Хост отключился. Игра окончена.');
+              else retry();
             });
-            conn.on('error', err => {
-              clearTimeout(timeout);
-              fail('Ошибка соединения: ' + (err.type || err.message || 'unknown'));
-            });
-          };
-          retryPeerUnavailable = () => {
-            connecting = false;
-            scheduleRetry('Хост пока не обнаружен на сервере. Повторяем поиск комнаты…');
+            hostConn.on('error', () => { if (!opened) retry(); });
           };
           connectHost();
+          setTimeout(() => {
+            if (!connected) showToast('Не удалось подключиться. Проверьте код и попробуйте ещё раз.', 'error');
+          }, 16000);
         });
       }
-      peer.on('error', e => {
-        const type = e && e.type ? e.type : 'unknown';
-
-        if (type === 'peer-unavailable') {
-          // Ошибка может быть временной: повторяем поиск хоста, а не завершаем вход сразу.
-          if (!isHost && retryPeerUnavailable) {
-            retryPeerUnavailable();
-          } else {
-            showToast('Комната пока не найдена. Проверьте код и убедитесь, что хост не закрыл страницу.', 'error');
-          }
-          return;
-        }
-
-        if (type === 'network' || type === 'socket-error' || type === 'socket-closed') {
-          showToast('Потеряна связь с сервером PeerJS (' + type + '). Пытаемся восстановить подключение…', 'error');
-
-          // PeerJS не всегда восстанавливает соединение после потери WebSocket.
-          // Для гостя перезапускаем страницу с ограниченным числом попыток,
-          // чтобы создать новый PeerJS-клиент и повторить вход в ту же комнату.
-          if (!isHost) {
-            const recoveryKey = 'mnp_peer_recovery_' + (party || 'unknown').toUpperCase();
-            const attempts = Number(sessionStorage.getItem(recoveryKey) || '0');
-
-            if (attempts < 3) {
-              sessionStorage.setItem(recoveryKey, String(attempts + 1));
-              setTimeout(() => location.reload(), 3500);
-            } else {
-              sessionStorage.removeItem(recoveryKey);
-              showToast('Не удалось восстановить связь. Проверьте доступ к PeerJS и попробуйте открыть ссылку ещё раз.', 'error');
-            }
-          }
-          return;
-        }
-
-        showToast('Ошибка связи: ' + type, 'error');
-      });
+      peer.on('error', e => showToast(e.type === 'peer-unavailable' ? 'Комната не найдена' : 'Ошибка связи: ' + e.type, 'error'));
     });
   })();
   </script>
