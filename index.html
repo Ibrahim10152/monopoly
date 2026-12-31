@@ -2468,14 +2468,6 @@ function createCenterLogoTexture() {
   let rng = Math.random;
   (() => {
     const PREFIX = 'mnpclub-', orig = {}, queue = [], conns = [];
-    // Несколько STUN + публичный TURN: помогает при разных NAT и сетях.
-    const PEER_OPTIONS = { config: { iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun.cloudflare.com:3478' },
-      { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
-      { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
-      { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
-    ] } };
     let peer, hostConn, isHost = false, uid = 'host', seat = null, online = false, started = false, waiting = false, quiet = false, done = 0;
     const $ = id => document.getElementById(id);
     const clean = n => String(n || 'Игрок').replace(/[<>"'&`\\]/g, '').slice(0, 14);
@@ -2744,13 +2736,10 @@ function createCenterLogoTexture() {
       renderLobbyPlayers();
     }
     window.setProfile = () => { if (!online || started) return; if (isHost) setMe(uid, prefs()); else if (hostConn?.open) hostConn.send({ t: 'me', ...prefs() }); };
-    let scores = [], dice = [], need = [], round = 1, at = [];
-    const ROLL_MS = 1400;
-    const rolling = i => Date.now() - (at[i] || 0) < ROLL_MS;
-    setInterval(() => document.querySelectorAll('.od.spin').forEach(d => d.dataset.v = 1 + Math.floor(Math.random() * 6)), 110);
+    let scores = [], dice = [], need = [], round = 1;
     function rollOne(id) {
       const a = Math.floor(rng() * 6) + 1, b = Math.floor(rng() * 6) + 1;
-      at[id] = Date.now(); dice[id] = [a, b]; scores[id].push(a + b); need = need.filter(x => x !== id);
+      dice[id] = [a, b]; scores[id].push(a + b); need = need.filter(x => x !== id);
     }
     const cmp = (a, b) => { for (let i = 0; i < 20; i++) { const d = (scores[b][i] || 0) - (scores[a][i] || 0); if (d) return d; } return 0; };
     function finishRound() {
@@ -2767,11 +2756,11 @@ function createCenterLogoTexture() {
       gameState.order = order; gameState.currentPlayerIndex = order[0]; gameState.turnPhase = 'ROLL';
       addLog('🎲 Очередь: ' + order.map((i, k) => `#${k + 1} ${gameState.players[i].name}`).join(', '));
       updateHUD(); drawOrder();
-      setTimeout(() => $('order-box').classList.add('hidden'), 5000);
-      if (cur().type === 'bot') setTimeout(runBotTurn, 5300);
+      setTimeout(() => $('order-box').classList.add('hidden'), 3500);
+      if (cur().type === 'bot') setTimeout(runBotTurn, 3800);
     }
     function startOrder() {
-      gameState.order = null; gameState.turnPhase = 'ORDER'; round = 1; dice = []; at = [];
+      gameState.order = null; gameState.turnPhase = 'ORDER'; round = 1; dice = [];
       scores = gameState.players.map(() => []); need = gameState.players.map(p => p.id);
       need.filter(i => gameState.players[i].type === 'bot').forEach(rollOne);
       updateHUD(); finishRound();
@@ -2779,18 +2768,11 @@ function createCenterLogoTexture() {
     function drawOrder() {
       let box = $('order-box');
       if (!box) { box = document.createElement('div'); box.id = 'order-box'; document.body.appendChild(box); }
-      const busy = gameState.players.some(p => rolling(p.id));
-      const final = gameState.order && !busy;
-      const ids = final ? gameState.order : gameState.players.filter(p => !p.bankrupt).map(p => p.id);
-      const die = i => [0, 1].map(k => rolling(i)
-        ? `<i class="od spin" data-v="${k + 2}" style="animation-delay:-${Date.now() - at[i]}ms"></i>`
-        : `<i class="od${dice[i] ? '' : ' idle'}" data-v="${dice[i] ? dice[i][k] : 1}"></i>`).join('');
-      box.innerHTML = `<div><h3>${final ? '🏁 Очередь ходов' : '🎲 Кто первый?'}</h3>` + ids.map((i, k) =>
-        `<p><b>${final ? '#' + (k + 1) : ''} ${gameState.players[i].name}</b><span>${die(i)}<em>${dice[i] && !rolling(i) ? dice[i][0] + dice[i][1] : ''}${need.includes(i) && round > 1 && !rolling(i) ? ' 🔁' : ''}</em></span></p>`).join('') +
-        (!gameState.order && need.includes(seat) && !rolling(seat) ? '<button id="order-roll">🎲 Бросить кубики</button>' : '') + '</div>';
-      clearTimeout(drawOrder.timer);
-      const left = at.filter((t, i) => rolling(i)).map(t => ROLL_MS - (Date.now() - t));
-      if (left.length) drawOrder.timer = setTimeout(drawOrder, Math.min(...left) + 20);
+      const ids = gameState.order || gameState.players.filter(p => !p.bankrupt).map(p => p.id);
+      box.className = '';
+      box.innerHTML = `<div><h3>${gameState.order ? '🏁 Очередь ходов' : '🎲 Кто первый?'}</h3>` + ids.map((i, k) =>
+        `<p><b>${gameState.order ? '#' + (k + 1) : ''} ${gameState.players[i].name}</b><span>${dice[i] ? dice[i].join(' + ') + ' = ' + (dice[i][0] + dice[i][1]) : '…'}${need.includes(i) && round > 1 ? ' 🔁' : ''}</span></p>`).join('') +
+        (!gameState.order && need.includes(seat) ? '<button id="order-roll">🎲 Бросить кубики</button>' : '') + '</div>';
       const b = $('order-roll'); if (b) b.onclick = () => send('orderRoll', seat);
     }
     window.nextSeat = i => { const o = gameState.order; return o ? o[(o.indexOf(i) + 1) % o.length] : (i + 1) % gameState.players.length; };
@@ -2835,55 +2817,27 @@ function createCenterLogoTexture() {
       if (isHost) {
         gameState.lobbyPlayers = [{ name, type: 'human', figurineIndex: 0, uid }];
         seat = 0; renderLobbyPlayers();
-        peer = new Peer(PREFIX + gameState.roomCode, PEER_OPTIONS);
-        peer.on('open', () => showToast('Комната готова к подключению', 'success'));
+        peer = new Peer(PREFIX + gameState.roomCode);
         peer.on('connection', onGuest);
         ['click', 'change'].forEach(e => $('lobby-screen').addEventListener(e, () => setTimeout(push)));
       } else {
         document.querySelectorAll('[onclick="startGame()"], [onclick="addLobbyPlayer(\'bot\')"], .money-opt, .go-opt, [id^="rule-"]:is(input)')
           .forEach(el => { el.style.pointerEvents = 'none'; el.style.opacity = .4; });
         showToast('Подключаемся…', 'info');
-        peer = new Peer(PEER_OPTIONS);
+        peer = new Peer();
         peer.on('open', id => {
           uid = id;
-          let attempts = 0, retryTimer = null, connected = false;
-          const connectHost = () => {
-            if (connected || peer.destroyed) return;
-            attempts++;
-            showToast(attempts === 1 ? 'Ищем комнату…' : `Повторное подключение… (${attempts}/12)`, 'info');
-            hostConn = peer.connect(PREFIX + party.toUpperCase(), { reliable: true, serialization: 'json' });
-            let opened = false;
-            const retry = () => {
-              if (opened || connected || attempts >= 12) return;
-              try { hostConn && hostConn.close(); } catch (_) {}
-              clearTimeout(retryTimer);
-              retryTimer = setTimeout(connectHost, 1200);
-            };
-            retryTimer = setTimeout(retry, 4500);
-            hostConn.on('open', () => {
-              opened = true; connected = true; clearTimeout(retryTimer);
-              hostConn.send({ t: 'hello', name: prefs().name });
-              hostConn.send({ t: 'me', ...prefs() });
-              showToast('Вы в комнате! Ждите старта', 'success');
-            });
-            hostConn.on('data', m => {
-              if (m.t === 'kick') { started = false; alert('Хост удалил вас из игры.'); location.href = location.href.split('?')[0]; }
-              else if (m.t === 'lobby') applyLobby(m);
-              else if (m.t === 'start') begin(m.seed);
-              else if (m.t === 'act') queue.push(m);
-              else if (m.t === 'offer') offer(m.d);
-              else if (m.t === 'full') showToast('Комната заполнена или игра уже идёт', 'error');
-            });
-            hostConn.on('close', () => {
-              if (connected) alert('Хост отключился. Игра окончена.');
-              else retry();
-            });
-            hostConn.on('error', () => { if (!opened) retry(); });
-          };
-          connectHost();
-          setTimeout(() => {
-            if (!connected) showToast('Не удалось подключиться. Проверьте код и попробуйте ещё раз.', 'error');
-          }, 16000);
+          hostConn = peer.connect(PREFIX + party.toUpperCase(), { reliable: true });
+          hostConn.on('open', () => { hostConn.send({ t: 'hello', name: prefs().name }); hostConn.send({ t: 'me', ...prefs() }); showToast('Вы в комнате! Ждите старта', 'success'); });
+          hostConn.on('data', m => {
+            if (m.t === 'kick') { started = false; alert('Хост удалил вас из игры.'); location.href = location.href.split('?')[0]; }
+            else if (m.t === 'lobby') applyLobby(m);
+            else if (m.t === 'start') begin(m.seed);
+            else if (m.t === 'act') queue.push(m);
+            else if (m.t === 'offer') offer(m.d);
+            else if (m.t === 'full') showToast('Комната заполнена или игра уже идёт', 'error');
+          });
+          hostConn.on('close', () => alert('Хост отключился. Игра окончена.'));
         });
       }
       peer.on('error', e => showToast(e.type === 'peer-unavailable' ? 'Комната не найдена' : 'Ошибка связи: ' + e.type, 'error'));
@@ -3278,13 +3232,6 @@ body.menu-open #drawer{transform:none}
 #order-box>div{width:100%;max-width:340px;padding:18px;border-radius:24px;background:#12294a;border:2px solid #fbbf24;color:#fff}
 #order-box h3{font-size:20px;text-align:center;margin-bottom:8px}
 #order-box p{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid #fff2}
-#order-box span{display:flex;align-items:center;gap:8px}
-#order-box em{min-width:44px;font-style:normal;font-weight:900;font-size:20px;color:#fde68a}
-.od{display:block;position:relative;width:38px;height:38px;border-radius:10px;background:linear-gradient(145deg,#f43f5e,#9f1239);box-shadow:inset 0 1px 2px #fff8,0 4px 0 #4c0519}
-.od::after{content:"";position:absolute;left:16px;top:16px;width:6px;height:6px;border-radius:50%}
-.od.idle{opacity:.35}
-.od.spin{animation:tumble 1.4s cubic-bezier(.2,.7,.3,1)}
-@keyframes tumble{0%{transform:translateY(0) rotate(0)}20%{transform:translateY(-22px) rotate(200deg) scale(1.25)}45%{transform:translateY(0) rotate(420deg)}65%{transform:translateY(-10px) rotate(600deg)}85%,100%{transform:translateY(0) rotate(720deg)}}
 #order-box button{width:100%;margin-top:12px;padding:14px;border-radius:14px;background:#10b981;color:#022;font-weight:900}
 .rank{color:#fde68a;font-weight:900;margin-right:2px}
 </style>
